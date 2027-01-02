@@ -47,6 +47,7 @@ class TestASF : public CppUnit::TestFixture
   CPPUNIT_TEST(testAudioProperties);
   CPPUNIT_TEST(testOutOfRangeSampleRate);
   CPPUNIT_TEST(testLosslessProperties);
+  CPPUNIT_TEST(testPropertiesWithVideoStream);
   CPPUNIT_TEST(testEncrypted);
   CPPUNIT_TEST(testAdvancedEncrypted);
   CPPUNIT_TEST(testRead);
@@ -127,6 +128,79 @@ public:
     CPPUNIT_ASSERT_EQUAL(String("Windows Media Audio 9.2 Lossless"), f.audioProperties()->codecName());
     CPPUNIT_ASSERT_EQUAL(String("VBR Quality 100, 44 kHz, 2 channel 16 bit 1-pass VBR"), f.audioProperties()->codecDescription());
     CPPUNIT_ASSERT_EQUAL(false, f.audioProperties()->isEncrypted());
+  }
+
+  void testPropertiesWithVideoStream()
+  {
+    const ByteVector original =
+      PlainFile(TEST_FILE_PATH_C("silence-1.wma")).readAll();
+    const int audioPos = original.find(
+      ByteVector("\x91\x07\xDC\xB7\xB7\xA9\xCF\x11"
+                 "\x8E\xE6\x00\xC0\x0C\x20\x53\x65", 16));
+    CPPUNIT_ASSERT(audioPos > 0);
+    const unsigned int audioSize = original.toUInt(audioPos + 16, false);
+
+    // A Stream Properties Object for a video stream with 320x176 pixels.
+    const ByteVector videoFormat =
+      ByteVector::fromUInt(320, false) +          // Encoded image width
+      ByteVector::fromUInt(176, false) +          // Encoded image height
+      ByteVector(1, '\x02') +                     // Reserved flags
+      ByteVector::fromShort(40, false) +          // Format data size
+      ByteVector::fromUInt(40, false) +           // BITMAPINFOHEADER
+      ByteVector::fromUInt(320, false) +
+      ByteVector::fromUInt(176, false) +
+      ByteVector::fromShort(1, false) +
+      ByteVector::fromShort(24, false) +
+      ByteVector("WMV3", 4) +
+      ByteVector(20, '\0');
+    const ByteVector videoData =
+      ByteVector("\xC0\xEF\x19\xBC\x4D\x5B\xCF\x11" // Stream type: video
+                 "\xA8\xFD\x00\x80\x5F\x5C\x44\x2B", 16) +
+      ByteVector("\x00\x57\xFB\x20\x55\x5B\xCF\x11" // No error correction
+                 "\xA8\xFD\x00\x80\x5F\x5C\x44\x2B", 16) +
+      ByteVector(8, '\0') +                       // Time offset
+      ByteVector::fromUInt(videoFormat.size(), false) +
+      ByteVector::fromUInt(0, false) +            // Error correction data length
+      ByteVector::fromShort(2, false) +           // Stream number
+      ByteVector(4, '\0') +                       // Reserved
+      videoFormat;
+    const ByteVector video = original.mid(audioPos, 16) +
+      ByteVector::fromLongLong(24 + videoData.size(), false) + videoData;
+
+    // Returns the original file with the audio stream replaced by streams.
+    const auto withStreams = [&](const ByteVector &streams, int count) {
+      return original.mid(0, 16) +
+             ByteVector::fromLongLong(
+               original.toLongLong(16, false) + streams.size() - audioSize, false) +
+             ByteVector::fromUInt(original.toUInt(24, false) + count - 1, false) +
+             original.mid(28, audioPos - 28) + streams +
+             original.mid(audioPos + audioSize);
+    };
+    const ByteVector audio = original.mid(audioPos, audioSize);
+
+    for(const auto &streams : {audio + video, video + audio}) {
+      ByteVectorStream stream(withStreams(streams, 2));
+      ASF::File f(&stream);
+      CPPUNIT_ASSERT(f.isValid());
+      CPPUNIT_ASSERT_EQUAL(3712, f.audioProperties()->lengthInMilliseconds());
+      CPPUNIT_ASSERT_EQUAL(64, f.audioProperties()->bitrate());
+      CPPUNIT_ASSERT_EQUAL(2, f.audioProperties()->channels());
+      CPPUNIT_ASSERT_EQUAL(48000, f.audioProperties()->sampleRate());
+      CPPUNIT_ASSERT_EQUAL(16, f.audioProperties()->bitsPerSample());
+      CPPUNIT_ASSERT_EQUAL(ASF::Properties::WMA2, f.audioProperties()->codec());
+    }
+    {
+      // Without an audio stream, only the length is known.
+      ByteVectorStream stream(withStreams(video, 1));
+      ASF::File f(&stream);
+      CPPUNIT_ASSERT(f.isValid());
+      CPPUNIT_ASSERT_EQUAL(3712, f.audioProperties()->lengthInMilliseconds());
+      CPPUNIT_ASSERT_EQUAL(0, f.audioProperties()->bitrate());
+      CPPUNIT_ASSERT_EQUAL(0, f.audioProperties()->channels());
+      CPPUNIT_ASSERT_EQUAL(0, f.audioProperties()->sampleRate());
+      CPPUNIT_ASSERT_EQUAL(0, f.audioProperties()->bitsPerSample());
+      CPPUNIT_ASSERT_EQUAL(ASF::Properties::Unknown, f.audioProperties()->codec());
+    }
   }
 
   void testEncrypted()
